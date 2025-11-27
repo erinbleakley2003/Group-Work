@@ -1,0 +1,138 @@
+# -*- coding: utf-8 -*-
+"""
+Created on Wed Nov 26 18:53:19 2025
+
+@author: 2620715b
+"""
+
+# -*- coding: utf-8 -*-
+"""
+Created on Wed Nov 26 15:30:46 2025
+
+@author: 2620715b
+"""
+#WINTER
+
+# imports 
+# Dendrogram for hierarchal analysis
+# fcluster  for labelling cluster graph
+#cartopy for mapping
+
+
+import numpy as np
+import pandas as pd 
+import xarray as xr
+import matplotlib.pyplot as plt
+from scipy.cluster.hierarchy import linkage,dendrogram, fcluster
+import cartopy.crs as ccrs  
+import cartopy.feature as cfeature 
+
+# load data from datasets using xarray
+t2m = xr.open_dataset ('t2m_monthly.nc')                                                # t2m is 2m air temperature
+v10 = xr.open_dataset ('v10_monthly.nc')                                                # v10 is meridional wind speed
+u10 = xr.open_dataset ('u10_monthly.nc')                                                # u10 is zonal wind speed 
+
+#merge dataset into one array
+data = xr.merge([t2m, v10, u10])
+
+# converting longitutde into readable format for coding
+# transforming from a 90 degree scale into 360
+data["longitude"] = (((data.longitude + 180) % 360) - 180)
+data = data.sortby("longitude")
+
+# subsetting data for chosen area - Northern Chile as Northern extent and Southern Argentina as the Southern extent 
+# latitude (-17)(-56)
+# longitude (-75)(-66)
+
+data_central_andes = data.sel(
+    latitude=slice(0, -80),
+    longitude=slice(-80, 0)
+    )
+
+t2m_central_andes= data_central_andes['t2m']
+u10_central_andes = data_central_andes['u10']
+v10_central_andes = data_central_andes['v10']
+
+# DJF mean (Southern Hemisphere Summer)
+djf_t2m_central_andes = t2m_central_andes.resample(time= "QS-DEC").mean()
+djf_u10_central_andes = u10_central_andes.resample(time= "QS-DEC").mean()
+djf_v10_central_andes = v10_central_andes.resample(time= "QS-DEC").mean()
+
+#merge above data
+data = xr.merge([djf_t2m_central_andes, djf_u10_central_andes, djf_v10_central_andes])
+data_djf = data.resample(time="QS-DEC").mean()
+
+t2m_djf = data_djf["t2m"]
+u10_djf = data_djf["u10"]
+v10_djf = data_djf["v10"]
+
+t2m_exp = t2m_djf.expand_dims("variable").assign_coords(variable=["t2m"])
+u10_exp = u10_djf.expand_dims("variable").assign_coords(variable=["u10"])
+v10_exp = v10_djf.expand_dims("variable").assign_coords(variable=["v10"])
+
+# Merge into one dataset
+data = xr.concat([t2m_exp, u10_exp, v10_exp], dim="variable")
+
+# Now stack latitude, longitude, variable into 'space'
+stacked = data.stack(space=("latitude", "longitude", "variable")).dropna("space")
+
+# Convert to numpy array for clustering
+X = stacked.T.values  # rows=spatial points, columns=time
+
+
+# prepare data for clustering 
+djf_flat = djf_t2m_central_andes.stack(space=("latitude", "longitude")).dropna("space")
+djf_flat = djf_u10_central_andes.stack(space=("latitude", "longitude")).dropna("space")
+djf_flat = djf_v10_central_andes.stack(space=("latitude", "longitude")).dropna("space")
+X = np.nan_to_num(djf_flat.T.values)                        # transpose: rows= spatial points, columns = DJF years
+
+# hierarchial clustering 
+Z = linkage(X, method= 'ward')
+
+#Cut at distance = 500
+labels = fcluster(Z, t=500, criterion = 'distance')
+
+# dendrogram 
+plt.figure(figsize=(10, 5))
+dendrogram(Z, truncate_mode= 'level', p=5)
+plt.xlabel("Clusters(truncated)")
+plt.ylabel("Distance")
+plt.ylim(0, 520)
+plt.title("DJF Dendrogram - Bottom Half South America (Chile Northern Extent)")
+plt.show()
+
+#project labels back to latitude and longitude grid 
+cluster_map = xr.DataArray(
+        labels,
+        coords={"space": djf_flat["space"]},
+        dims=["space"]
+).unstack("space")
+
+
+# plot cluster map 
+plt.figure(figsize= (12, 8))
+ax = plt.axes(projection=ccrs.PlateCarree())
+
+#plot clusters
+im = plt.pcolormesh(
+    cluster_map.longitude,
+    cluster_map.latitude,
+    cluster_map,
+    cmap= 'tab10',
+    shading= 'auto',
+    transform=ccrs.PlateCarree())  
+
+#map features
+ax.add_feature(cfeature.COASTLINE, linewidth=1)
+ax.add_feature(cfeature.BORDERS, linestyle=':')
+ax.add_feature(cfeature.LAND, facecolor= 'lightgray')
+
+#Chile / bottom half South America extent 
+ax.set_extent([-20, -80, -80, 0], crs=ccrs.PlateCarree())
+
+#Colorbar
+cb = plt.colorbar(im, orientation="vertical", pad= 0.03)
+cb.set_label("Cluster Number")
+
+plt.title("JJA Cluster of Central and Southern Andies (1979-2017)")
+plt.show()
